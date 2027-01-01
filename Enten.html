@@ -1715,10 +1715,13 @@ function histFor(k, gym) { const all = idx().hist[k] || []; return gym ? all.fil
 
 /* Doble progresión: sube peso al llegar al tope del rango en todas las series. */
 function suggest(ex, gym) {
-  const H = histFor(exKey(ex), gym);
-  if (gym && !H.length && (idx().hist[exKey(ex)] || []).length && ex.type !== 'cardio') {
+  // Un ejercicio que ya no es unilateral no hereda los pesos que se hacían con un solo lado.
+  const same = (h) => ex.uni || !(h.sets || []).some((x) => x.side);
+  const all = (idx().hist[exKey(ex)] || []).filter(same);
+  const H = histFor(exKey(ex), gym).filter(same);
+  if (gym && !H.length && all.length && ex.type !== 'cardio') {
     // Primera vez en este gimnasio: el peso de otro sitio sirve solo como referencia.
-    const o = (idx().hist[exKey(ex)] || [])[0];
+    const o = all[0];
     const w = Math.max.apply(null, (o.sets || []).map((x) => +x.w || 0).concat([0]));
     return { w: w || null, last: null, first: true, why: 'Primera vez en ' + gym + '. ' + (o.gym ? 'En ' + o.gym : 'Antes') + ' hiciste ' + fmtSets(o.sets, ex.type) + ': úsalo de referencia y ajusta, las máquinas pueden pesar distinto.' };
   }
@@ -1777,6 +1780,43 @@ function normRoutine(R) {
     });
   });
   return R;
+}
+/* Cambio de rutina de enero de 2027 (Push/Pull/Upper/Lower con prioridad en pecho).
+   Se aplica una sola vez, solo a esa rutina, y conserva ids, pesos y descansos. Guarda antes una copia. */
+const ROUTINE_UPD = '2027-01';
+function updateRoutine2027(R) {
+  if (!R || R.upd === ROUTINE_UPD) return false;
+  const day = (n) => R.days.find((d) => norm(d.name).split(' ').indexOf(n) >= 0);
+  const has = (d, q) => d && d.exercises.some((e) => norm(e.name).indexOf(q) >= 0);
+  const push = day('push'), pull = day('pull'), upper = day('upper'), lower = day('lower');
+  if (!push || !pull || !upper || !lower || !has(pull, 'gironda') || !has(lower, 'sldl')) return false;
+  Store.lsSet('__rutina_antes_' + ROUTINE_UPD, R);
+  const pat = (e) => (EXI[e.lib] || {}).pat;
+  const isLat = (e) => pat(e) === 'lateral';
+  if (!push.exercises.some((e) => pat(e) === 'apertura')) push.exercises.push(makeEx({ lib: 'pec_deck', name: 'Aperturas en máquina o polea', sets: 2, repMin: 10, repMax: 15, rest: 90 }));
+  if (!pull.exercises.some(isLat)) {
+    const from = push.exercises.find(isLat) || upper.exercises.find(isLat);
+    pull.exercises.push(from ? Object.assign(clone(from), { id: uid('e'), sets: 1 }) : makeEx({ lib: 'elevaciones_laterales', name: 'Elevaciones laterales uni', sets: 1, repMin: 5, repMax: 9 }));
+  }
+  upper.exercises.forEach((e) => { if (pat(e) === 'press_i') e.sets = Math.max(2, e.sets); });
+  [push, pull, upper, lower].forEach((d) => d.exercises.forEach((e) => {
+    if (pat(e) === 'ext_triceps') {
+      if (e.uni || /\buni\b/i.test(e.name)) e.w0 = null;
+      e.uni = false;
+      e.name = e.name.replace(/\s+uni\b/i, '');
+      if (norm(e.note) === 'unilateral') e.note = '';
+    } else if (isLat(e) || pat(e) === 'ext_cuad' || norm(e.name).indexOf('gironda') >= 0) e.uni = true;
+  }));
+  const order = (d, keys) => {
+    const rank = (e) => { const i = keys.findIndex((k) => pat(e) === k || norm(e.name).indexOf(k) >= 0); return i < 0 ? keys.length : i; };
+    d.exercises = d.exercises.map((e, i) => [rank(e), i, e]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((x) => x[2]);
+  };
+  order(push, ['press_h', 'press_i', 'apertura', 'fondos', 'press_v', 'lateral', 'ext_triceps']);
+  order(pull, ['tiron_v', 'gironda', 'tiron_h', 'lateral', 'predicador', 'martillo', 'core']);
+  order(upper, ['press_i', 'tiron_h', 'press_h', 'tiron_v', 'press_v', 'lateral', 'curl', 'ext_triceps']);
+  order(lower, ['sentadilla', 'bisagra', 'ext_cuad', 'curl_fem', 'gemelo', 'aduccion', 'core']);
+  R.upd = ROUTINE_UPD;
+  return true;
 }
 function routineFromTemplate(t) {
   return normRoutine({
@@ -5015,6 +5055,7 @@ async function loadAll() {
   S.settings = Object.assign(clone(DEF_SETTINGS), v[1] || {});
   S.settings.targets = Object.assign({ mode: 'auto' }, S.settings.targets || {});
   S.routine = normRoutine(v[2]);
+  if (updateRoutine2027(S.routine)) { saveRoutine(); setTimeout(() => toast('Rutina actualizada: 12 series de pecho a la semana'), 800); }
   S.live = v[3] && Array.isArray(v[3].ex) ? v[3] : null;
   S.fasting = v[4];
   S.chat = v[5] && Array.isArray(v[5].messages) ? v[5] : null;
